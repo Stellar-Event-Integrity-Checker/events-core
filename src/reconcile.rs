@@ -151,6 +151,16 @@ pub fn find_out_of_order(rpc: &[RpcEvent]) -> Vec<Finding> {
     findings
 }
 
+/// Compare both sources and return every finding, sorted by ledger, then
+/// event id, then kind, so reports are stable and easy to read.
+pub fn reconcile(rpc: &[RpcEvent], meta: &[MetaEvent]) -> Vec<Finding> {
+    let mut findings = find_missing(rpc, meta);
+    findings.extend(find_duplicates(rpc, meta));
+    findings.extend(find_out_of_order(rpc));
+    findings.sort_by(|a, b| (a.ledger, &a.event_id, a.kind).cmp(&(b.ledger, &b.event_id, b.kind)));
+    findings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,5 +321,83 @@ mod tests {
     fn repeated_event_is_not_out_of_order() {
         let rpc = vec![rpc_event(100, TX_A, ID_1), rpc_event(100, TX_A, ID_1)];
         assert!(find_out_of_order(&rpc).is_empty());
+    }
+
+    #[test]
+    fn empty_range_has_no_findings() {
+        assert!(reconcile(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn findings_of_every_kind_come_back_sorted() {
+        let rpc = vec![
+            rpc_event(101, TX_B, ID_3),
+            rpc_event(100, TX_A, ID_2),
+            rpc_event(100, TX_A, ID_2),
+        ];
+        let meta = vec![meta_event(100, TX_A, ID_1), meta_event(100, TX_A, ID_2)];
+        let found: Vec<(u32, FindingKind)> = reconcile(&rpc, &meta)
+            .iter()
+            .map(|f| (f.ledger, f.kind))
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                (100, FindingKind::MissingInRpc),  // ID_1
+                (100, FindingKind::Duplicate),     // ID_2
+                (100, FindingKind::OutOfOrder),    // ID_2 after ID_3
+                (101, FindingKind::MissingInMeta), // ID_3
+            ]
+        );
+    }
+
+    /// Real recorded testnet data: `getEvents` pages and the metadata of
+    /// every transaction in ledger 6074309.
+    fn real_ledger_6074309() -> (Vec<RpcEvent>, Vec<MetaEvent>) {
+        use crate::rpc::{parse_response, EventsPage, TransactionsPage};
+        let read = |name: &str| {
+            let path = format!("{}/fixtures/rpc/{name}", env!("CARGO_MANIFEST_DIR"));
+            std::fs::read_to_string(path).unwrap()
+        };
+        let mut rpc = Vec::new();
+        for page in 1..=2 {
+            let page: EventsPage =
+                parse_response(&read(&format!("get_events_page_{page}.json"))).unwrap();
+            rpc.extend(page.events.into_iter().filter(|e| e.ledger == 6074309));
+        }
+        let mut transactions = Vec::new();
+        for page in 1..=3 {
+            let page: TransactionsPage =
+                parse_response(&read(&format!("get_transactions_page_{page}.json"))).unwrap();
+            transactions.extend(
+                page.transactions
+                    .into_iter()
+                    .filter(|t| t.ledger == 6074309),
+            );
+        }
+        let contract = "CB4AKMZANAGL7VLHPWMEAUC6YYAXJPROMLBHKJNOEAMHUEYRLR2DYKAG";
+        let meta = crate::meta::extract_contract_events(&transactions, contract).unwrap();
+        (rpc, meta)
+    }
+
+    #[test]
+    fn real_paginated_data_reconciles_cleanly() {
+        // The 5 events of this ledger came back over two getEvents pages.
+        let (rpc, meta) = real_ledger_6074309();
+        assert_eq!(rpc.len(), 5);
+        assert!(reconcile(&rpc, &meta).is_empty());
+    }
+
+    #[test]
+    fn real_data_with_a_dropped_event_is_caught() {
+        // Simulate an RPC that silently lost one event (the failure mode
+        // this tool exists to catch).
+        let (mut rpc, meta) = real_ledger_6074309();
+        let lost = rpc.remove(2);
+        let findings = reconcile(&rpc, &meta);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].kind, FindingKind::MissingInRpc);
+        assert_eq!(findings[0].event_id, lost.id);
+        assert_eq!(findings[0].tx_hash, lost.tx_hash);
     }
 }
