@@ -173,6 +173,31 @@ pub fn backoff_delay(policy: &RetryPolicy, retry_number: u32) -> Duration {
     policy.base_delay.saturating_mul(factor)
 }
 
+/// Check that `from..=to` is a sensible range that the server still keeps.
+///
+/// `to` is inclusive everywhere in this crate.
+pub fn check_range(from: u32, to: u32, health: &HealthInfo) -> Result<(), RpcError> {
+    if from == 0 {
+        return Err(RpcError::InvalidRange(
+            "ledger numbers start at 1".to_string(),
+        ));
+    }
+    if from > to {
+        return Err(RpcError::InvalidRange(format!(
+            "from ({from}) is greater than to ({to})"
+        )));
+    }
+    if from < health.oldest_ledger || to > health.latest_ledger {
+        return Err(RpcError::OutOfRetention {
+            from,
+            to,
+            oldest: health.oldest_ledger,
+            latest: health.latest_ledger,
+        });
+    }
+    Ok(())
+}
+
 /// The JSON-RPC response envelope: exactly one of `result` / `error` is set.
 #[derive(Deserialize)]
 struct Envelope {
@@ -226,6 +251,15 @@ mod tests {
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"))
     }
 
+    fn health(oldest: u32, latest: u32) -> HealthInfo {
+        HealthInfo {
+            status: "healthy".to_string(),
+            latest_ledger: latest,
+            oldest_ledger: oldest,
+            ledger_retention_window: 120960,
+        }
+    }
+
     const CONTRACT: &str = "CB4AKMZANAGL7VLHPWMEAUC6YYAXJPROMLBHKJNOEAMHUEYRLR2DYKAG";
 
     #[test]
@@ -239,6 +273,39 @@ mod tests {
         assert_eq!(backoff_delay(&policy, 3), Duration::from_millis(400));
         // Capped exponent: no overflow for silly retry numbers.
         assert_eq!(backoff_delay(&policy, 1000), Duration::from_millis(102_400));
+    }
+
+    #[test]
+    fn check_range_accepts_range_inside_history() {
+        assert_eq!(check_range(100, 200, &health(50, 300)), Ok(()));
+        assert_eq!(check_range(50, 300, &health(50, 300)), Ok(()));
+    }
+
+    #[test]
+    fn check_range_rejects_too_old_or_too_new() {
+        let expected = RpcError::OutOfRetention {
+            from: 10,
+            to: 200,
+            oldest: 50,
+            latest: 300,
+        };
+        assert_eq!(check_range(10, 200, &health(50, 300)), Err(expected));
+        assert!(matches!(
+            check_range(100, 301, &health(50, 300)),
+            Err(RpcError::OutOfRetention { .. })
+        ));
+    }
+
+    #[test]
+    fn check_range_rejects_backwards_or_zero() {
+        assert!(matches!(
+            check_range(200, 100, &health(50, 300)),
+            Err(RpcError::InvalidRange(_))
+        ));
+        assert!(matches!(
+            check_range(0, 100, &health(0, 300)),
+            Err(RpcError::InvalidRange(_))
+        ));
     }
 
     #[test]
