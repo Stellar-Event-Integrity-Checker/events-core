@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use thiserror::Error;
 
+/// Page size for `getEvents`. The RPC allows 1 to 10000 (default 100).
+pub const DEFAULT_EVENTS_PAGE_LIMIT: u32 = 1000;
+
 /// How long one HTTP request may take before we give up on it.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -348,6 +351,7 @@ pub struct RpcClient {
     url: String,
     http: reqwest::Client,
     retry: RetryPolicy,
+    events_page_limit: u32,
 }
 
 impl RpcClient {
@@ -361,6 +365,7 @@ impl RpcClient {
             url: url.to_string(),
             http,
             retry: RetryPolicy::default(),
+            events_page_limit: DEFAULT_EVENTS_PAGE_LIMIT,
         })
     }
 
@@ -426,6 +431,48 @@ impl RpcClient {
     pub async fn ensure_range_available(&self, from: u32, to: u32) -> Result<(), RpcError> {
         let health = self.get_health().await?;
         check_range(from, to, &health)
+    }
+
+    /// Use a different page size for `getEvents` (1 to 10000).
+    pub fn with_events_page_limit(mut self, limit: u32) -> Self {
+        self.events_page_limit = limit;
+        self
+    }
+
+    /// All events emitted by `contract_id` in ledgers `from..=to`, in RPC order.
+    ///
+    /// Checks retention first, then follows the cursor page by page.
+    pub async fn fetch_events(
+        &self,
+        contract_id: &str,
+        from: u32,
+        to: u32,
+    ) -> Result<Vec<RpcEvent>, RpcError> {
+        self.ensure_range_available(from, to).await?;
+        let mut all_events = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let params = events_params(
+                contract_id,
+                from,
+                to,
+                cursor.as_deref(),
+                self.events_page_limit,
+            );
+            let page: EventsPage = self.call("getEvents", Some(&params)).await?;
+            let ledgers: Vec<u32> = page.events.iter().map(|e| e.ledger).collect();
+            let finished = is_last_page(&ledgers, &page.cursor, cursor.as_deref(), to)?;
+            // Later pages can run past `to`; keep only what is in range.
+            let in_range = page
+                .events
+                .into_iter()
+                .filter(|e| e.ledger >= from && e.ledger <= to);
+            all_events.extend(in_range);
+            if finished {
+                return Ok(all_events);
+            }
+            cursor = Some(page.cursor);
+        }
     }
 }
 
