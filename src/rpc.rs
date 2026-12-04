@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use thiserror::Error;
 
 /// JSON-RPC error code the Stellar RPC uses for "invalid request",
@@ -253,6 +253,33 @@ pub fn is_last_page(
     Ok(false)
 }
 
+/// Build the `params` object for one `getEvents` request.
+///
+/// The first page uses a ledger range; later pages use only the cursor (the
+/// RPC rejects requests that set both). `endLedger` is exclusive in the RPC,
+/// so we send `to + 1` to include ledger `to`.
+pub fn events_params(
+    contract_id: &str,
+    from: u32,
+    to: u32,
+    cursor: Option<&str>,
+    limit: u32,
+) -> Value {
+    let filters = json!([{ "type": "contract", "contractIds": [contract_id] }]);
+    match cursor {
+        None => json!({
+            "startLedger": from,
+            "endLedger": to.saturating_add(1),
+            "filters": filters,
+            "pagination": { "limit": limit },
+        }),
+        Some(cursor) => json!({
+            "filters": filters,
+            "pagination": { "cursor": cursor, "limit": limit },
+        }),
+    }
+}
+
 /// The JSON-RPC response envelope: exactly one of `result` / `error` is set.
 #[derive(Deserialize)]
 struct Envelope {
@@ -306,6 +333,12 @@ mod tests {
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"))
     }
 
+    /// The `params` of a recorded request, to compare with what we build.
+    fn recorded_params(name: &str) -> Value {
+        let request: Value = serde_json::from_str(&fixture(name)).unwrap();
+        request["params"].clone()
+    }
+
     fn health(oldest: u32, latest: u32) -> HealthInfo {
         HealthInfo {
             status: "healthy".to_string(),
@@ -342,6 +375,24 @@ mod tests {
             cursor_ledger(""),
             Err(RpcError::InvalidResponse(_))
         ));
+    }
+
+    #[test]
+    fn events_params_first_page_matches_recorded_request() {
+        let built = events_params(CONTRACT, 6074300, 6074390, None, 4);
+        assert_eq!(built, recorded_params("get_events_page_1.request.json"));
+    }
+
+    #[test]
+    fn events_params_cursor_page_matches_recorded_request() {
+        let built = events_params(
+            CONTRACT,
+            6074300,
+            6074390,
+            Some("0026088958500859904-0000000000"),
+            4,
+        );
+        assert_eq!(built, recorded_params("get_events_page_2.request.json"));
     }
 
     #[test]
