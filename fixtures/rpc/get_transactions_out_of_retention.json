@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"start ledger (10) must be between the oldest ledger: 5953558 and the latest ledger: 6074517 for this rpc instance"}}

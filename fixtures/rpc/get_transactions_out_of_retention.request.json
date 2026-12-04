@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "getTransactions",
+  "params": {
+    "startLedger": 10,
+    "pagination": {
+      "limit": 10
+    }
+  }
+}
