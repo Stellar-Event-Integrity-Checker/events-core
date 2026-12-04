@@ -5,7 +5,12 @@
 //! computes the same id for events found in transaction metadata, so an
 //! event present in both sources has the same key in both.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
+
+use crate::meta::MetaEvent;
+use crate::rpc::RpcEvent;
 
 /// The four kinds of problem this tool reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -57,6 +62,49 @@ pub fn event_index(event_id: &str) -> u32 {
         .unwrap_or(0)
 }
 
+/// What identifies an event: (ledger, transaction hash, event id).
+type EventKey = (u32, String, String);
+
+fn rpc_key(event: &RpcEvent) -> EventKey {
+    (event.ledger, event.tx_hash.clone(), event.id.clone())
+}
+
+fn meta_key(event: &MetaEvent) -> EventKey {
+    (event.ledger, event.tx_hash.clone(), event.id.clone())
+}
+
+/// Build a finding for the event with the given key.
+fn finding(kind: FindingKind, key: &EventKey, detail: String) -> Finding {
+    let (ledger, tx_hash, event_id) = key;
+    Finding {
+        kind,
+        ledger: *ledger,
+        tx_hash: tx_hash.clone(),
+        event_id: event_id.clone(),
+        event_index: event_index(event_id),
+        detail,
+    }
+}
+
+/// Events that one source has and the other does not.
+///
+/// Uses sets of keys, so each missing event is reported once even if the
+/// other source has it twice (that case is a `DUPLICATE`, reported separately).
+pub fn find_missing(rpc: &[RpcEvent], meta: &[MetaEvent]) -> Vec<Finding> {
+    let rpc_keys: BTreeSet<EventKey> = rpc.iter().map(rpc_key).collect();
+    let meta_keys: BTreeSet<EventKey> = meta.iter().map(meta_key).collect();
+    let mut findings = Vec::new();
+    for key in meta_keys.difference(&rpc_keys) {
+        let detail = "event is in the transaction metadata but getEvents did not return it";
+        findings.push(finding(FindingKind::MissingInRpc, key, detail.to_string()));
+    }
+    for key in rpc_keys.difference(&meta_keys) {
+        let detail = "getEvents returned this event but it is not in the transaction metadata";
+        findings.push(finding(FindingKind::MissingInMeta, key, detail.to_string()));
+    }
+    findings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,5 +124,81 @@ mod tests {
         assert_eq!(FindingKind::OutOfOrder.as_str(), "OUT_OF_ORDER");
         let json = serde_json::to_string(&FindingKind::MissingInRpc).unwrap();
         assert_eq!(json, "\"MISSING_IN_RPC\"");
+    }
+
+    const TX_A: &str = "aaaa000000000000000000000000000000000000000000000000000000000000";
+    const TX_B: &str = "bbbb000000000000000000000000000000000000000000000000000000000000";
+
+    /// A hand-made `getEvents` event at the given position.
+    fn rpc_event(ledger: u32, tx_hash: &str, id: &str) -> RpcEvent {
+        RpcEvent {
+            event_type: "contract".to_string(),
+            ledger,
+            ledger_closed_at: "2026-12-04T14:41:00Z".to_string(),
+            contract_id: "CB4AKMZANAGL7VLHPWMEAUC6YYAXJPROMLBHKJNOEAMHUEYRLR2DYKAG".to_string(),
+            id: id.to_string(),
+            transaction_index: None,
+            operation_index: None,
+            topic: vec![],
+            value: String::new(),
+            tx_hash: tx_hash.to_string(),
+        }
+    }
+
+    /// A hand-made metadata event at the given position.
+    fn meta_event(ledger: u32, tx_hash: &str, id: &str) -> MetaEvent {
+        MetaEvent {
+            ledger,
+            tx_hash: tx_hash.to_string(),
+            id: id.to_string(),
+            contract_id: "CB4AKMZANAGL7VLHPWMEAUC6YYAXJPROMLBHKJNOEAMHUEYRLR2DYKAG".to_string(),
+            topic: vec![],
+            value: String::new(),
+        }
+    }
+
+    const ID_1: &str = "0000000429496770560-0000000000"; // ledger 100
+    const ID_2: &str = "0000000429496770560-0000000001";
+    const ID_3: &str = "0000000433791737856-0000000000"; // ledger 101
+
+    #[test]
+    fn same_events_in_both_sources_are_not_missing() {
+        let rpc = vec![rpc_event(100, TX_A, ID_1), rpc_event(100, TX_A, ID_2)];
+        let meta = vec![meta_event(100, TX_A, ID_2), meta_event(100, TX_A, ID_1)];
+        assert!(find_missing(&rpc, &meta).is_empty());
+    }
+
+    #[test]
+    fn event_only_in_meta_is_missing_in_rpc() {
+        let rpc = vec![rpc_event(100, TX_A, ID_1)];
+        let meta = vec![meta_event(100, TX_A, ID_1), meta_event(101, TX_B, ID_3)];
+        let findings = find_missing(&rpc, &meta);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].kind, FindingKind::MissingInRpc);
+        assert_eq!(findings[0].ledger, 101);
+        assert_eq!(findings[0].tx_hash, TX_B);
+        assert_eq!(findings[0].event_id, ID_3);
+        assert_eq!(findings[0].event_index, 0);
+    }
+
+    #[test]
+    fn event_only_in_rpc_is_missing_in_meta() {
+        let rpc = vec![rpc_event(100, TX_A, ID_1), rpc_event(100, TX_A, ID_2)];
+        let meta = vec![meta_event(100, TX_A, ID_1)];
+        let findings = find_missing(&rpc, &meta);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].kind, FindingKind::MissingInMeta);
+        assert_eq!(findings[0].event_index, 1);
+    }
+
+    #[test]
+    fn same_id_in_another_transaction_is_a_different_event() {
+        let rpc = vec![rpc_event(100, TX_A, ID_1)];
+        let meta = vec![meta_event(100, TX_B, ID_1)];
+        let kinds: Vec<FindingKind> = find_missing(&rpc, &meta).iter().map(|f| f.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![FindingKind::MissingInRpc, FindingKind::MissingInMeta]
+        );
     }
 }
