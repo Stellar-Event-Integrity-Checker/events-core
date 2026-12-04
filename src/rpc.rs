@@ -20,6 +20,9 @@ use thiserror::Error;
 /// Page size for `getEvents`. The RPC allows 1 to 10000 (default 100).
 pub const DEFAULT_EVENTS_PAGE_LIMIT: u32 = 1000;
 
+/// Page size for `getTransactions`. The RPC allows 1 to 200 (default 50).
+pub const DEFAULT_TRANSACTIONS_PAGE_LIMIT: u32 = 200;
+
 /// How long one HTTP request may take before we give up on it.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -352,6 +355,7 @@ pub struct RpcClient {
     http: reqwest::Client,
     retry: RetryPolicy,
     events_page_limit: u32,
+    transactions_page_limit: u32,
 }
 
 impl RpcClient {
@@ -366,6 +370,7 @@ impl RpcClient {
             http,
             retry: RetryPolicy::default(),
             events_page_limit: DEFAULT_EVENTS_PAGE_LIMIT,
+            transactions_page_limit: DEFAULT_TRANSACTIONS_PAGE_LIMIT,
         })
     }
 
@@ -470,6 +475,41 @@ impl RpcClient {
             all_events.extend(in_range);
             if finished {
                 return Ok(all_events);
+            }
+            cursor = Some(page.cursor);
+        }
+    }
+
+    /// Use a different page size for `getTransactions` (1 to 200).
+    pub fn with_transactions_page_limit(mut self, limit: u32) -> Self {
+        self.transactions_page_limit = limit;
+        self
+    }
+
+    /// All transactions in ledgers `from..=to`, in ledger order.
+    ///
+    /// Checks retention first, then follows the cursor page by page.
+    pub async fn fetch_transactions(
+        &self,
+        from: u32,
+        to: u32,
+    ) -> Result<Vec<RpcTransaction>, RpcError> {
+        self.ensure_range_available(from, to).await?;
+        let mut all_transactions = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let params = transactions_params(from, cursor.as_deref(), self.transactions_page_limit);
+            let page: TransactionsPage = self.call("getTransactions", Some(&params)).await?;
+            let ledgers: Vec<u32> = page.transactions.iter().map(|t| t.ledger).collect();
+            let finished = is_last_page(&ledgers, &page.cursor, cursor.as_deref(), to)?;
+            // The last page usually runs past `to`; keep only what is in range.
+            let in_range = page
+                .transactions
+                .into_iter()
+                .filter(|t| t.ledger >= from && t.ledger <= to);
+            all_transactions.extend(in_range);
+            if finished {
+                return Ok(all_transactions);
             }
             cursor = Some(page.cursor);
         }

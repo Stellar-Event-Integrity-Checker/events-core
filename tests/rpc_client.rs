@@ -70,6 +70,27 @@ async fn fetch_events_follows_all_pages() {
 }
 
 #[tokio::test]
+async fn fetch_transactions_follows_all_pages() {
+    let server = MockServer::start().await;
+    replay(&server, "get_health", 1).await;
+    for page in 1..=3 {
+        replay(&server, &format!("get_transactions_page_{page}"), 1).await;
+    }
+
+    let transactions = client(&server.uri())
+        .with_transactions_page_limit(10)
+        .fetch_transactions(6074309, 6074309)
+        .await
+        .unwrap();
+
+    // 30 recorded transactions; the last one is in ledger 6074310 and is dropped.
+    assert_eq!(transactions.len(), 29);
+    assert!(transactions.iter().all(|t| t.ledger == 6074309));
+    let orders: Vec<u32> = transactions.iter().map(|t| t.application_order).collect();
+    assert_eq!(orders, (1..=29).collect::<Vec<u32>>());
+}
+
+#[tokio::test]
 async fn range_older_than_retention_gives_clear_error_without_fetching() {
     let server = MockServer::start().await;
     replay(&server, "get_health", 1).await;
