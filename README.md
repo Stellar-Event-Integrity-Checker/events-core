@@ -43,7 +43,7 @@ Every finding lists the ledger, transaction hash and event index.
 
 ## Install
 
-Needs Rust 1.85 or newer.
+Needs a recent stable Rust toolchain ([rustup.rs](https://rustup.rs)).
 
 ```bash
 git clone https://github.com/Stellar-Event-Integrity-Checker/events-core
