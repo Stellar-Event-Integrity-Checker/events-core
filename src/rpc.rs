@@ -216,6 +216,43 @@ pub fn cursor_ledger(cursor: &str) -> Result<u32, RpcError> {
         .map_err(|_| RpcError::InvalidResponse(format!("cursor '{cursor}' has no valid ledger")))
 }
 
+/// Decide whether a page was the last one we need.
+///
+/// - `page_ledgers`: the ledger of every item on the page.
+/// - `cursor`: the cursor the server returned with this page.
+/// - `previous_cursor`: the cursor we sent to get this page (`None` on the first page).
+/// - `to`: last ledger we care about (inclusive).
+///
+/// The server's cursor marks how far it has scanned. The server also stops
+/// scanning after a fixed number of ledgers per request, so an empty page
+/// does not by itself mean "finished".
+pub fn is_last_page(
+    page_ledgers: &[u32],
+    cursor: &str,
+    previous_cursor: Option<&str>,
+    to: u32,
+) -> Result<bool, RpcError> {
+    // We already see items past the range: everything inside it is fetched.
+    if page_ledgers.iter().any(|ledger| *ledger > to) {
+        return Ok(true);
+    }
+    // The cursor did not move: the server has nothing newer (we are at the tip).
+    if previous_cursor == Some(cursor) {
+        return Ok(true);
+    }
+    let scanned_up_to = cursor_ledger(cursor)?;
+    // The server has scanned past our last ledger.
+    if scanned_up_to > to {
+        return Ok(true);
+    }
+    // Empty page and the scan reached our last ledger: nothing left in range.
+    if page_ledgers.is_empty() && scanned_up_to >= to {
+        return Ok(true);
+    }
+    // Otherwise there may be more items in range (even in ledger `to` itself).
+    Ok(false)
+}
+
 /// The JSON-RPC response envelope: exactly one of `result` / `error` is set.
 #[derive(Deserialize)]
 struct Envelope {
@@ -305,6 +342,51 @@ mod tests {
             cursor_ledger(""),
             Err(RpcError::InvalidResponse(_))
         ));
+    }
+
+    #[test]
+    fn last_page_when_items_go_past_range() {
+        let cursor = "0026089422357307392-0000000000"; // ledger 6074417
+        assert!(is_last_page(&[6074381, 6074417], cursor, Some("x"), 6074390).unwrap());
+    }
+
+    #[test]
+    fn last_page_when_cursor_does_not_move() {
+        let cursor = "26088958500839425"; // ledger 6074309
+        assert!(is_last_page(&[], cursor, Some(cursor), 6074400).unwrap());
+    }
+
+    #[test]
+    fn last_page_when_cursor_passed_range() {
+        let cursor = "26088962795769857"; // ledger 6074310
+        assert!(is_last_page(&[6074309], cursor, None, 6074309).unwrap());
+    }
+
+    #[test]
+    fn last_page_when_empty_and_scan_reached_end() {
+        let cursor = "0026088958500839424-0000000000"; // ledger 6074309
+        assert!(is_last_page(&[], cursor, None, 6074309).unwrap());
+    }
+
+    #[test]
+    fn not_last_page_when_full_page_ends_inside_range() {
+        // Page ends in ledger 6074309 but the range goes to 6074390.
+        let cursor = "0026088958500859904-0000000000";
+        assert!(!is_last_page(&[6074309, 6074309], cursor, None, 6074390).unwrap());
+    }
+
+    #[test]
+    fn not_last_page_when_page_ends_on_last_ledger() {
+        // More items could still be waiting inside ledger `to` itself.
+        let cursor = "0026088958500859904-0000000000"; // ledger 6074309
+        assert!(!is_last_page(&[6074309], cursor, None, 6074309).unwrap());
+    }
+
+    #[test]
+    fn not_last_page_when_empty_but_scan_window_ended_early() {
+        // The RPC scans a limited number of ledgers per request.
+        let cursor = "0026088958500839424-0000000000"; // ledger 6074309
+        assert!(!is_last_page(&[], cursor, None, 6084309).unwrap());
     }
 
     #[test]
