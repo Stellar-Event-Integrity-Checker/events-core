@@ -59,6 +59,53 @@ impl Report {
     }
 }
 
+impl Report {
+    /// A short, readable summary for the terminal.
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&format!("contract: {}\n", self.contract_id));
+        out.push_str(&format!("rpc:      {}\n", self.rpc_url));
+        out.push_str(&format!(
+            "ledgers:  {}..={}\n",
+            self.from_ledger, self.to_ledger
+        ));
+        out.push_str(&format!(
+            "scanned:  {} transactions, {} events from getEvents, {} events from metadata\n\n",
+            self.transactions_scanned, self.rpc_events, self.meta_events
+        ));
+        if self.is_clean() {
+            out.push_str("OK: getEvents and transaction metadata agree.\n");
+            return out;
+        }
+        out.push_str(&format!("{} finding(s):\n", self.findings.len()));
+        out.push_str(&format!(
+            "  MISSING_IN_RPC   {}\n",
+            self.summary.missing_in_rpc
+        ));
+        out.push_str(&format!(
+            "  MISSING_IN_META  {}\n",
+            self.summary.missing_in_meta
+        ));
+        out.push_str(&format!("  DUPLICATE        {}\n", self.summary.duplicate));
+        out.push_str(&format!(
+            "  OUT_OF_ORDER     {}\n\n",
+            self.summary.out_of_order
+        ));
+        for f in &self.findings {
+            out.push_str(&format!(
+                "{:<16} ledger {}  tx {}  event index {} ({})\n    {}\n",
+                f.kind.as_str(),
+                f.ledger,
+                f.tx_hash,
+                f.event_index,
+                f.event_id,
+                f.detail
+            ));
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,5 +177,28 @@ mod tests {
             "0000000429496770560-0000000000"
         )])
         .is_clean());
+    }
+
+    #[test]
+    fn clean_report_text_says_ok() {
+        let text = report(vec![]).to_text();
+        assert!(text.contains("ledgers:  100..=101"));
+        assert!(text.contains("40 transactions, 3 events from getEvents, 4 events from metadata"));
+        assert!(text.contains("OK: getEvents and transaction metadata agree."));
+    }
+
+    #[test]
+    fn report_text_lists_counts_and_each_finding() {
+        let text = report(vec![finding(
+            FindingKind::MissingInRpc,
+            100,
+            "0000000429496770560-0000000002",
+        )])
+        .to_text();
+        assert!(text.contains("1 finding(s):"));
+        assert!(text.contains("  MISSING_IN_RPC   1\n"));
+        assert!(text.contains("MISSING_IN_RPC   ledger 100  tx aaaa"));
+        assert!(text.contains("event index 2 (0000000429496770560-0000000002)"));
+        assert!(text.contains("    test finding\n"));
     }
 }
