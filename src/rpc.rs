@@ -118,6 +118,31 @@ pub struct EventsPage {
     pub oldest_ledger: u32,
 }
 
+/// One transaction as returned by `getTransactions`. Only the fields this
+/// tool uses are kept; serde ignores the rest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RpcTransaction {
+    /// "SUCCESS" or "FAILED".
+    pub status: String,
+    pub tx_hash: String,
+    /// 1-based position of the transaction inside its ledger.
+    pub application_order: u32,
+    pub ledger: u32,
+    /// Base64-encoded XDR `TransactionMeta`; decoded later in `meta.rs`.
+    pub result_meta_xdr: String,
+}
+
+/// One page of `getTransactions` results.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransactionsPage {
+    pub transactions: Vec<RpcTransaction>,
+    pub cursor: String,
+    pub latest_ledger: u32,
+    pub oldest_ledger: u32,
+}
+
 /// The JSON-RPC response envelope: exactly one of `result` / `error` is set.
 #[derive(Deserialize)]
 struct Envelope {
@@ -195,6 +220,19 @@ mod tests {
         assert_eq!(first.operation_index, Some(0));
         assert_eq!(first.tx_hash.len(), 64);
         assert!(!first.topic.is_empty());
+    }
+
+    #[test]
+    fn parses_real_transactions_page() {
+        let page: TransactionsPage =
+            parse_response(&fixture("get_transactions_page_1.json")).unwrap();
+        assert_eq!(page.transactions.len(), 10);
+        assert_eq!(page.cursor, "26088958500839425");
+        let first = &page.transactions[0];
+        assert_eq!(first.ledger, 6074309);
+        assert_eq!(first.application_order, 1);
+        assert_eq!(first.tx_hash.len(), 64);
+        assert!(!first.result_meta_xdr.is_empty());
     }
 
     #[test]
