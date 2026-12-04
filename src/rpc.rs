@@ -85,6 +85,39 @@ pub struct HealthInfo {
     pub ledger_retention_window: u32,
 }
 
+/// One event as returned by `getEvents` (the `Event` schema in the spec).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RpcEvent {
+    /// "contract" or "system". `type` is a Rust keyword, hence the rename.
+    #[serde(rename = "type")]
+    pub event_type: String,
+    pub ledger: u32,
+    pub ledger_closed_at: String,
+    pub contract_id: String,
+    /// Unique id: 19-digit TOID, a hyphen, then a 10-digit event index.
+    pub id: String,
+    /// Optional because older RPC versions did not send it.
+    pub transaction_index: Option<u32>,
+    /// Optional because older RPC versions did not send it.
+    pub operation_index: Option<u32>,
+    /// Topics, each a base64-encoded XDR `ScVal`.
+    pub topic: Vec<String>,
+    /// Event data, a base64-encoded XDR `ScVal`.
+    pub value: String,
+    pub tx_hash: String,
+}
+
+/// One page of `getEvents` results.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventsPage {
+    pub events: Vec<RpcEvent>,
+    pub cursor: String,
+    pub latest_ledger: u32,
+    pub oldest_ledger: u32,
+}
+
 /// The JSON-RPC response envelope: exactly one of `result` / `error` is set.
 #[derive(Deserialize)]
 struct Envelope {
@@ -138,6 +171,8 @@ mod tests {
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"))
     }
 
+    const CONTRACT: &str = "CB4AKMZANAGL7VLHPWMEAUC6YYAXJPROMLBHKJNOEAMHUEYRLR2DYKAG";
+
     #[test]
     fn parses_real_health_response() {
         let health: HealthInfo = parse_response(&fixture("get_health.json")).unwrap();
@@ -145,6 +180,21 @@ mod tests {
         assert_eq!(health.oldest_ledger, 5953557);
         assert_eq!(health.latest_ledger, 6074516);
         assert_eq!(health.ledger_retention_window, 120960);
+    }
+
+    #[test]
+    fn parses_real_events_page() {
+        let page: EventsPage = parse_response(&fixture("get_events_page_1.json")).unwrap();
+        assert_eq!(page.events.len(), 4);
+        assert_eq!(page.cursor, "0026088958500859904-0000000000");
+        let first = &page.events[0];
+        assert_eq!(first.event_type, "contract");
+        assert_eq!(first.ledger, 6074309);
+        assert_eq!(first.contract_id, CONTRACT);
+        assert_eq!(first.id, "0026088958500839424-0000000000");
+        assert_eq!(first.operation_index, Some(0));
+        assert_eq!(first.tx_hash.len(), 64);
+        assert!(!first.topic.is_empty());
     }
 
     #[test]
