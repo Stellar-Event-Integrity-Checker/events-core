@@ -10,7 +10,14 @@
 //! - pagination: both list methods return pages plus a `cursor` for the next;
 //! - retries with exponential backoff for network errors and busy servers.
 
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use thiserror::Error;
+
+/// JSON-RPC error code the Stellar RPC uses for "invalid request",
+/// which includes "your ledger range is outside my history".
+const INVALID_REQUEST_CODE: i64 = -32600;
 
 /// Everything that can go wrong while talking to the RPC.
 #[derive(Debug, Error, PartialEq)]
@@ -68,9 +75,117 @@ impl RpcError {
     }
 }
 
+/// Result of `getHealth`: which ledgers the server currently keeps.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthInfo {
+    pub status: String,
+    pub latest_ledger: u32,
+    pub oldest_ledger: u32,
+    pub ledger_retention_window: u32,
+}
+
+/// The JSON-RPC response envelope: exactly one of `result` / `error` is set.
+#[derive(Deserialize)]
+struct Envelope {
+    result: Option<Value>,
+    error: Option<ErrorBody>,
+}
+
+#[derive(Deserialize)]
+struct ErrorBody {
+    code: i64,
+    message: String,
+}
+
+/// Turn a JSON-RPC error object into an [`RpcError`].
+///
+/// Retention problems get their own variant so users see a clear message.
+/// The RPC reports them with code -32600 and messages such as
+/// "startLedger must be within the ledger range: 5953557 - 6074516" or
+/// "start ledger (10) must be between the oldest ledger: ... and the latest ledger: ...".
+fn classify_error(code: i64, message: String) -> RpcError {
+    let is_range_message =
+        message.contains("ledger range") || message.contains("must be between the oldest ledger");
+    if code == INVALID_REQUEST_CODE && is_range_message {
+        RpcError::RetentionRejected(message)
+    } else {
+        RpcError::JsonRpc { code, message }
+    }
+}
+
+/// Parse the body of a JSON-RPC response into the expected result type `T`.
+pub fn parse_response<T: DeserializeOwned>(body: &str) -> Result<T, RpcError> {
+    let envelope: Envelope = serde_json::from_str(body)
+        .map_err(|e| RpcError::InvalidResponse(format!("not a JSON-RPC response: {e}")))?;
+    if let Some(error) = envelope.error {
+        return Err(classify_error(error.code, error.message));
+    }
+    let result = envelope
+        .result
+        .ok_or_else(|| RpcError::InvalidResponse("response has no result".to_string()))?;
+    serde_json::from_value(result)
+        .map_err(|e| RpcError::InvalidResponse(format!("result has an unexpected shape: {e}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Read a recorded testnet file from `fixtures/rpc/`.
+    fn fixture(name: &str) -> String {
+        let path = format!("{}/fixtures/rpc/{name}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"))
+    }
+
+    #[test]
+    fn parses_real_health_response() {
+        let health: HealthInfo = parse_response(&fixture("get_health.json")).unwrap();
+        assert_eq!(health.status, "healthy");
+        assert_eq!(health.oldest_ledger, 5953557);
+        assert_eq!(health.latest_ledger, 6074516);
+        assert_eq!(health.ledger_retention_window, 120960);
+    }
+
+    #[test]
+    fn real_retention_errors_are_recognised() {
+        // Both wordings the testnet RPC actually uses.
+        for name in [
+            "get_events_out_of_retention.json",
+            "get_transactions_out_of_retention.json",
+        ] {
+            let result: Result<Value, RpcError> = parse_response(&fixture(name));
+            assert!(
+                matches!(result, Err(RpcError::RetentionRejected(_))),
+                "{name}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_rpc_errors_stay_generic() {
+        // Real message the testnet RPC returns for a bad contract id.
+        let body = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"filter 1 invalid: contract ID 1 invalid"}}"#;
+        let result: Result<Value, RpcError> = parse_response(body);
+        assert_eq!(
+            result,
+            Err(RpcError::JsonRpc {
+                code: -32602,
+                message: "filter 1 invalid: contract ID 1 invalid".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn malformed_responses_are_invalid() {
+        let not_json: Result<HealthInfo, RpcError> = parse_response("<html>502</html>");
+        assert!(matches!(not_json, Err(RpcError::InvalidResponse(_))));
+        let no_result: Result<HealthInfo, RpcError> = parse_response(r#"{"jsonrpc":"2.0","id":1}"#);
+        assert!(matches!(no_result, Err(RpcError::InvalidResponse(_))));
+        let wrong_shape: Result<HealthInfo, RpcError> =
+            parse_response(r#"{"jsonrpc":"2.0","id":1,"result":{"status":1}}"#);
+        assert!(matches!(wrong_shape, Err(RpcError::InvalidResponse(_))));
+    }
 
     #[test]
     fn only_temporary_errors_are_retryable() {
