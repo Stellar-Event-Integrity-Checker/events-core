@@ -133,6 +133,24 @@ pub fn find_duplicates(rpc: &[RpcEvent], meta: &[MetaEvent]) -> Vec<Finding> {
     findings
 }
 
+/// `getEvents` results that break the expected order.
+///
+/// The RPC promises events in id order (ledger, then transaction, then
+/// operation, then event index). Ids are zero-padded, so comparing them as
+/// text gives that same order. An event whose id is *smaller* than the one
+/// before it is out of order; an equal id is a duplicate, not reported here.
+pub fn find_out_of_order(rpc: &[RpcEvent]) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for pair in rpc.windows(2) {
+        let (previous, current) = (&pair[0], &pair[1]);
+        if current.id < previous.id {
+            let detail = format!("getEvents returned this event after {}", previous.id);
+            findings.push(finding(FindingKind::OutOfOrder, &rpc_key(current), detail));
+        }
+    }
+    findings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,5 +278,38 @@ mod tests {
         let findings = find_duplicates(&[], &meta);
         assert_eq!(findings.len(), 1);
         assert!(findings[0].detail.contains("3 times"));
+    }
+
+    #[test]
+    fn events_in_id_order_are_fine() {
+        let rpc = vec![
+            rpc_event(100, TX_A, ID_1),
+            rpc_event(100, TX_A, ID_2),
+            rpc_event(101, TX_B, ID_3),
+        ];
+        assert!(find_out_of_order(&rpc).is_empty());
+    }
+
+    #[test]
+    fn event_after_a_later_one_is_out_of_order() {
+        let rpc = vec![
+            rpc_event(101, TX_B, ID_3),
+            rpc_event(100, TX_A, ID_1),
+            rpc_event(100, TX_A, ID_2),
+        ];
+        let findings = find_out_of_order(&rpc);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].kind, FindingKind::OutOfOrder);
+        assert_eq!(findings[0].event_id, ID_1);
+        assert_eq!(
+            findings[0].detail,
+            format!("getEvents returned this event after {ID_3}")
+        );
+    }
+
+    #[test]
+    fn repeated_event_is_not_out_of_order() {
+        let rpc = vec![rpc_event(100, TX_A, ID_1), rpc_event(100, TX_A, ID_1)];
+        assert!(find_out_of_order(&rpc).is_empty());
     }
 }
