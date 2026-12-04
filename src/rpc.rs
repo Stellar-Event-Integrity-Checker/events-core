@@ -392,6 +392,11 @@ impl RpcClient {
         })
     }
 
+    /// The URL of the RPC server this client talks to.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
     /// Use a different retry policy (tests use tiny delays).
     pub fn with_retry_policy(mut self, retry: RetryPolicy) -> Self {
         self.retry = retry;
