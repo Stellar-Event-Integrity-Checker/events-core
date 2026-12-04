@@ -30,6 +30,91 @@ the event id is the RPC's `<TOID>-<event index>`. `src/meta.rs` computes the
 same id for events found in metadata, following the RPC's own rules, so the
 two lists can be compared exactly.
 
+## How it integrates with Stellar
+
+`events-core` is the engine of the
+[Stellar Event Integrity Checker](https://github.com/Stellar-Event-Integrity-Checker).
+It talks to the Stellar network only through
+[Stellar RPC](https://developers.stellar.org/docs/data/apis/rpc), read-only:
+it holds no keys, signs nothing and deploys no contracts.
+
+```mermaid
+flowchart LR
+  user([User in a browser]) --> web["events-web<br/>static page"]
+  dev([Developer / CI]) --> cli["events-core CLI"]
+  web -- "POST /v1/check<br/>GET /v1/health" --> api["events-api<br/>Rust / Axum"]
+  web -- "getLatestLedger" --> rpc[("Stellar RPC<br/>testnet / mainnet")]
+  web -. "ledger and tx links" .-> expert["StellarExpert explorer"]
+  api -- "events_core::check()" --> core["events-core library"]
+  cli --> core
+  core -- "getHealth<br/>getEvents<br/>getTransactions" --> rpc
+  rpc --- net[["Stellar network<br/>ledgers + transaction metadata"]]
+```
+
+| Repository | Role |
+|---|---|
+| **events-core** (this repo) | Fetches and decodes Stellar data, compares the two sources |
+| [events-api-docs](https://github.com/Stellar-Event-Integrity-Checker/events-api-docs) | HTTP API around this library (`POST /v1/check`), plus the docs |
+| [events-web](https://github.com/Stellar-Event-Integrity-Checker/events-web) | Web page that calls the API |
+
+### RPC methods used
+
+| Method | Parameters we send | What we use from the answer |
+|---|---|---|
+| [`getHealth`](https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getHealth) | none | `oldestLedger`, `latestLedger`: is the requested range still stored? If not, stop with a clear error before fetching anything |
+| [`getEvents`](https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getEvents) | `filters: [{type: "contract", contractIds: [<C...>]}]`, `startLedger`, `endLedger` (= `--to` + 1, it is exclusive), `pagination.limit` 1000, then `pagination.cursor` | Every event of the contract: `id`, `ledger`, `txHash`, `topic`, `value` (source A) |
+| [`getTransactions`](https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getTransactions) | `startLedger`, `pagination.limit` 200, then `pagination.cursor` (no end parameter: we stop past `--to`) | `txHash`, `applicationOrder`, `ledger`, `resultMetaXdr` of every transaction (source B) |
+
+The RPC rejects ranges outside its history with code `-32600`; that answer
+is reported as a retention error and not retried. Network errors, HTTP 429
+and 5xx are retried with exponential backoff.
+
+### XDR decoding
+
+`resultMetaXdr` is base64 XDR of a `TransactionMeta`, decoded with the
+official [`stellar-xdr`](https://crates.io/crates/stellar-xdr) crate
+(version 30, matching protocol 30):
+
+| `TransactionMeta` | Where contract events are |
+|---|---|
+| V0, V1, V2 | none (before Soroban) |
+| V3 (protocol 20 to 22) | `soroban_meta.events` |
+| V4 (protocol 23 and later) | `operations[i].events`, plus transaction-level `events` tagged with a stage (`BeforeAllTxs`, `AfterTx`, `AfterAllTxs`) — the unified events of [CAP-67](https://github.com/stellar/stellar-protocol/blob/master/core/cap-0067.md), such as the fee events of the native XLM token |
+
+Only events of type `Contract` emitted by the requested contract are kept,
+the same set `getEvents` returns for a contract filter.
+
+### Event ids
+
+Both sources must name an event the same way. The RPC's event id is
+`<TOID>-<event index>` (`%019d-%010d`), where the TOID
+([SEP-35](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0035.md))
+packs `ledger << 32 | transaction << 12 | operation`. `src/meta.rs` rebuilds
+the id from metadata with the rules stellar-rpc itself uses:
+
+| Event | Transaction part | Operation part | Event index |
+|---|---|---|---|
+| Operation event | application order | operation index | position within the operation |
+| Stage `BeforeAllTxs` | 0 | 0 | counter over the ledger |
+| Stage `AfterTx` | application order | 4095 | counter within the transaction |
+| Stage `AfterAllTxs` | 1048575 | 0 | counter over the ledger |
+
+Tests check this against real testnet data for every stage
+(`tests/check.rs`, `src/meta.rs`).
+
+### Networks
+
+| Network | Passphrase | RPC tested | Result |
+|---|---|---|---|
+| Testnet | `Test SDF Network ; September 2015` | `https://soroban-testnet.stellar.org` | clean, see [docs/example-report.md](docs/example-report.md) |
+| Mainnet | `Public Global Stellar Network ; September 2015` | `https://mainnet.sorobanrpc.com` | clean, see [docs/example-report-mainnet.md](docs/example-report-mainnet.md) |
+
+Both ran protocol 30 and stellar-rpc 30.0.1 on 2026-12-04. Any Stellar RPC
+works; public providers are listed in the
+[Stellar docs](https://developers.stellar.org/docs/data/apis/rpc/providers)
+and in [rpc-providers.md](https://github.com/Stellar-Event-Integrity-Checker/events-api-docs/blob/main/docs/rpc-providers.md).
+Full details: [DEPLOYMENTS.md](DEPLOYMENTS.md).
+
 ## Findings
 
 | Finding | Meaning |
@@ -71,6 +156,17 @@ cargo run --release -- check \
   --contract CB4AKMZANAGL7VLHPWMEAUC6YYAXJPROMLBHKJNOEAMHUEYRLR2DYKAG \
   --from 6075156 --to 6075255 \
   --format md --output docs/example-report.md
+```
+
+The same check on **mainnet** ([`docs/example-report-mainnet.md`](docs/example-report-mainnet.md):
+3467 transactions, 5763 = 5763 events of the native XLM token):
+
+```bash
+cargo run --release -- check \
+  --rpc https://mainnet.sorobanrpc.com \
+  --contract CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA \
+  --from 65823355 --to 65823364 \
+  --format md --output docs/example-report-mainnet.md
 ```
 
 Testnet RPC keeps about 7 days of ledgers, so pick a recent range (see
