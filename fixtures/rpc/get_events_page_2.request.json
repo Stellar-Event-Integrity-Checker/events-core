@@ -1,0 +1,19 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "getEvents",
+  "params": {
+    "filters": [
+      {
+        "type": "contract",
+        "contractIds": [
+          "CB4AKMZANAGL7VLHPWMEAUC6YYAXJPROMLBHKJNOEAMHUEYRLR2DYKAG"
+        ]
+      }
+    ],
+    "pagination": {
+      "cursor": "0026088958500859904-0000000000",
+      "limit": 4
+    }
+  }
+}
