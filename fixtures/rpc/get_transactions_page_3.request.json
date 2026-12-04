@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "getTransactions",
+  "params": {
+    "pagination": {
+      "cursor": "26088958500880385",
+      "limit": 10
+    }
+  }
+}
