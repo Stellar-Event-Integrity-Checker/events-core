@@ -5,7 +5,9 @@
 //!
 //! Modules:
 //! - [`meta`]: extracts contract events from transaction metadata XDR.
+//! - [`reconcile`]: compares both sources and lists the differences.
 //! - [`rpc`]: talks to a Soroban RPC server (requests, pagination, retries).
 
 pub mod meta;
+pub mod reconcile;
 pub mod rpc;
