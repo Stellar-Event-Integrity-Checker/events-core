@@ -108,3 +108,42 @@ async fn out_of_retention_range_exits_1_with_a_clear_error() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("outside this RPC's history"), "{stderr}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn writes_markdown_and_json_reports() {
+    let server = fake_rpc().await;
+    let url = server.uri();
+    let dir = std::env::temp_dir().join(format!("events-core-cli-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    for (format, name) in [("md", "report.md"), ("json", "report.json")] {
+        let path = dir.join(name);
+        let path_text = path.to_str().unwrap();
+        let output = run(&[
+            "check",
+            "--rpc",
+            &url,
+            "--contract",
+            XLM_SAC,
+            "--from",
+            "6074309",
+            "--to",
+            "6074309",
+            "--format",
+            format,
+            "--output",
+            path_text,
+        ]);
+        assert_eq!(output.status.code(), Some(0));
+        assert!(String::from_utf8_lossy(&output.stdout)
+            .contains(&format!("report written to {path_text}")));
+        let written = std::fs::read_to_string(&path).unwrap();
+        if format == "md" {
+            assert!(written.starts_with("# Event completeness report"));
+        } else {
+            let json: serde_json::Value = serde_json::from_str(&written).unwrap();
+            assert_eq!(json["rpc_events"], 56);
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
