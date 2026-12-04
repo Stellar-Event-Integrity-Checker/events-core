@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":1,"result":{"status":"healthy","latestLedger":6074516,"latestLedgerCloseTime":"1796396227","oldestLedger":5953557,"oldestLedgerCloseTime":"1795791429","ledgerRetentionWindow":120960}}
