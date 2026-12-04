@@ -4,6 +4,8 @@
 //! found inside transaction metadata, and reports any differences.
 //!
 //! Modules:
+//! - [`meta`]: extracts contract events from transaction metadata XDR.
 //! - [`rpc`]: talks to a Soroban RPC server (requests, pagination, retries).
 
+pub mod meta;
 pub mod rpc;

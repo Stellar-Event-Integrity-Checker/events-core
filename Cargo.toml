@@ -10,6 +10,8 @@ license = "MIT"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Stellar XDR types; "base64" adds from_xdr_base64 / to_xdr_base64.
+stellar-xdr = { version = "30", features = ["base64"] }
 thiserror = "2"
 # Only the timer is needed by the library (for retry backoff sleeps).
 tokio = { version = "1", features = ["time"] }
