@@ -10,6 +10,8 @@
 //! - pagination: both list methods return pages plus a `cursor` for the next;
 //! - retries with exponential backoff for network errors and busy servers.
 
+use std::time::Duration;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -143,6 +145,34 @@ pub struct TransactionsPage {
     pub oldest_ledger: u32,
 }
 
+/// How often, and how patiently, to retry a failed request.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RetryPolicy {
+    /// Total tries, including the first one. 1 means "never retry".
+    pub max_attempts: u32,
+    /// Wait before the first retry; it doubles before each following retry.
+    pub base_delay: Duration,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        RetryPolicy {
+            max_attempts: 4,
+            base_delay: Duration::from_millis(500),
+        }
+    }
+}
+
+/// How long to wait before retry number `retry_number` (1 = first retry).
+///
+/// Exponential backoff: base, 2×base, 4×base, ... The exponent is capped at
+/// 10 so a large retry count cannot overflow.
+pub fn backoff_delay(policy: &RetryPolicy, retry_number: u32) -> Duration {
+    let exponent = retry_number.saturating_sub(1).min(10);
+    let factor = 2u32.pow(exponent);
+    policy.base_delay.saturating_mul(factor)
+}
+
 /// The JSON-RPC response envelope: exactly one of `result` / `error` is set.
 #[derive(Deserialize)]
 struct Envelope {
@@ -197,6 +227,19 @@ mod tests {
     }
 
     const CONTRACT: &str = "CB4AKMZANAGL7VLHPWMEAUC6YYAXJPROMLBHKJNOEAMHUEYRLR2DYKAG";
+
+    #[test]
+    fn backoff_doubles_each_retry() {
+        let policy = RetryPolicy {
+            max_attempts: 5,
+            base_delay: Duration::from_millis(100),
+        };
+        assert_eq!(backoff_delay(&policy, 1), Duration::from_millis(100));
+        assert_eq!(backoff_delay(&policy, 2), Duration::from_millis(200));
+        assert_eq!(backoff_delay(&policy, 3), Duration::from_millis(400));
+        // Capped exponent: no overflow for silly retry numbers.
+        assert_eq!(backoff_delay(&policy, 1000), Duration::from_millis(102_400));
+    }
 
     #[test]
     fn parses_real_health_response() {
