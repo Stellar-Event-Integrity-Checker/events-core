@@ -41,6 +41,14 @@ save("get_events_out_of_retention", req, raw)
 req, raw = call("getTransactions", {"startLedger": 10, "pagination": {"limit": 10}})
 save("get_transactions_out_of_retention", req, raw)
 
+# Native XLM token (SAC) events for one ledger: it emits fee events at the
+# transaction level (CAP-67), which exercises every event-id rule in meta.rs.
+XLM_SAC = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+req, raw = call("getEvents", {"startLedger": TX_LEDGER, "endLedger": TX_LEDGER + 1,
+                              "filters": [{"type": "contract", "contractIds": [XLM_SAC]}],
+                              "pagination": {"limit": 10000}})
+save("get_events_xlm_sac_one_ledger", req, raw)
+
 # getEvents pagination, same stop rule the Rust client uses.
 filt = [{"type": "contract", "contractIds": [CONTRACT]}]
 params = {"startLedger": FROM, "endLedger": TO + 1, "filters": filt, "pagination": {"limit": 4}}

@@ -1,0 +1,20 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "getEvents",
+  "params": {
+    "startLedger": 6074309,
+    "endLedger": 6074310,
+    "filters": [
+      {
+        "type": "contract",
+        "contractIds": [
+          "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+        ]
+      }
+    ],
+    "pagination": {
+      "limit": 10000
+    }
+  }
+}
