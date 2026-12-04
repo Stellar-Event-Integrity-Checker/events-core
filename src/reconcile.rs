@@ -5,7 +5,7 @@
 //! computes the same id for events found in transaction metadata, so an
 //! event present in both sources has the same key in both.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -105,6 +105,34 @@ pub fn find_missing(rpc: &[RpcEvent], meta: &[MetaEvent]) -> Vec<Finding> {
     findings
 }
 
+/// Keys that appear more than once in a list, each reported once, in order.
+fn repeated_keys(keys: Vec<EventKey>) -> Vec<(EventKey, usize)> {
+    let mut counts: BTreeMap<EventKey, usize> = BTreeMap::new();
+    for key in keys {
+        *counts.entry(key).or_insert(0) += 1;
+    }
+    counts.into_iter().filter(|(_, count)| *count > 1).collect()
+}
+
+/// Events that a source returned more than once.
+///
+/// A duplicate in `getEvents` usually means pages overlapped (an indexer
+/// that does not deduplicate would count the event twice). A duplicate in
+/// the metadata would mean two events got the same id, which points to a
+/// bug in this tool's id rules.
+pub fn find_duplicates(rpc: &[RpcEvent], meta: &[MetaEvent]) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (key, count) in repeated_keys(rpc.iter().map(rpc_key).collect()) {
+        let detail = format!("getEvents returned this event {count} times");
+        findings.push(finding(FindingKind::Duplicate, &key, detail));
+    }
+    for (key, count) in repeated_keys(meta.iter().map(meta_key).collect()) {
+        let detail = format!("the transaction metadata contains this event id {count} times");
+        findings.push(finding(FindingKind::Duplicate, &key, detail));
+    }
+    findings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,5 +228,37 @@ mod tests {
             kinds,
             vec![FindingKind::MissingInRpc, FindingKind::MissingInMeta]
         );
+    }
+
+    #[test]
+    fn no_duplicates_in_distinct_events() {
+        let rpc = vec![rpc_event(100, TX_A, ID_1), rpc_event(100, TX_A, ID_2)];
+        let meta = vec![meta_event(100, TX_A, ID_1), meta_event(100, TX_A, ID_2)];
+        assert!(find_duplicates(&rpc, &meta).is_empty());
+    }
+
+    #[test]
+    fn event_returned_twice_by_rpc_is_a_duplicate() {
+        // Pagination overlap: the last event of one page repeated as the
+        // first event of the next page.
+        let rpc = vec![
+            rpc_event(100, TX_A, ID_1),
+            rpc_event(100, TX_A, ID_2),
+            rpc_event(100, TX_A, ID_2),
+            rpc_event(101, TX_B, ID_3),
+        ];
+        let findings = find_duplicates(&rpc, &[]);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].kind, FindingKind::Duplicate);
+        assert_eq!(findings[0].event_id, ID_2);
+        assert_eq!(findings[0].detail, "getEvents returned this event 2 times");
+    }
+
+    #[test]
+    fn duplicate_in_meta_is_reported_too() {
+        let meta = vec![meta_event(101, TX_B, ID_3); 3];
+        let findings = find_duplicates(&[], &meta);
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].detail.contains("3 times"));
     }
 }
