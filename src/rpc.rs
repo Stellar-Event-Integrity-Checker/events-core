@@ -198,6 +198,24 @@ pub fn check_range(from: u32, to: u32, health: &HealthInfo) -> Result<(), RpcErr
     Ok(())
 }
 
+/// Read the ledger number out of a pagination cursor.
+///
+/// Both cursor styles start with a TOID (SEP-35 "total order id"):
+/// - `getEvents`:       "0026088958500859904-0000000000" (TOID, '-', event index)
+/// - `getTransactions`: "26088958500839425"              (TOID only)
+///
+/// A TOID packs the ledger number into its top 32 bits, so shifting right by
+/// 32 gives the ledger back.
+pub fn cursor_ledger(cursor: &str) -> Result<u32, RpcError> {
+    let toid_text = cursor.split('-').next().unwrap_or_default();
+    let toid: u64 = toid_text
+        .parse()
+        .map_err(|_| RpcError::InvalidResponse(format!("cannot read cursor '{cursor}'")))?;
+    let ledger = toid >> 32;
+    u32::try_from(ledger)
+        .map_err(|_| RpcError::InvalidResponse(format!("cursor '{cursor}' has no valid ledger")))
+}
+
 /// The JSON-RPC response envelope: exactly one of `result` / `error` is set.
 #[derive(Deserialize)]
 struct Envelope {
@@ -261,6 +279,33 @@ mod tests {
     }
 
     const CONTRACT: &str = "CB4AKMZANAGL7VLHPWMEAUC6YYAXJPROMLBHKJNOEAMHUEYRLR2DYKAG";
+
+    #[test]
+    fn cursor_ledger_reads_event_cursor() {
+        // Real getEvents id from ledger 6074309.
+        assert_eq!(
+            cursor_ledger("0026088958500839424-0000000000").unwrap(),
+            6074309
+        );
+    }
+
+    #[test]
+    fn cursor_ledger_reads_transaction_cursor() {
+        // Real getTransactions cursor from ledger 6074309.
+        assert_eq!(cursor_ledger("26088958500839425").unwrap(), 6074309);
+    }
+
+    #[test]
+    fn cursor_ledger_rejects_garbage() {
+        assert!(matches!(
+            cursor_ledger("not-a-cursor"),
+            Err(RpcError::InvalidResponse(_))
+        ));
+        assert!(matches!(
+            cursor_ledger(""),
+            Err(RpcError::InvalidResponse(_))
+        ));
+    }
 
     #[test]
     fn backoff_doubles_each_retry() {
