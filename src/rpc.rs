@@ -280,6 +280,22 @@ pub fn events_params(
     }
 }
 
+/// Build the `params` object for one `getTransactions` request.
+///
+/// `getTransactions` has no end ledger parameter: it keeps going until the
+/// page is full, so the caller stops paging itself (see [`is_last_page`]).
+pub fn transactions_params(from: u32, cursor: Option<&str>, limit: u32) -> Value {
+    match cursor {
+        None => json!({
+            "startLedger": from,
+            "pagination": { "limit": limit },
+        }),
+        Some(cursor) => json!({
+            "pagination": { "cursor": cursor, "limit": limit },
+        }),
+    }
+}
+
 /// The JSON-RPC response envelope: exactly one of `result` / `error` is set.
 #[derive(Deserialize)]
 struct Envelope {
@@ -393,6 +409,18 @@ mod tests {
             4,
         );
         assert_eq!(built, recorded_params("get_events_page_2.request.json"));
+    }
+
+    #[test]
+    fn transactions_params_match_recorded_requests() {
+        assert_eq!(
+            transactions_params(6074309, None, 10),
+            recorded_params("get_transactions_page_1.request.json")
+        );
+        assert_eq!(
+            transactions_params(6074309, Some("26088958500839425"), 10),
+            recorded_params("get_transactions_page_2.request.json")
+        );
     }
 
     #[test]
