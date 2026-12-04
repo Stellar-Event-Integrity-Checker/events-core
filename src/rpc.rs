@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use thiserror::Error;
 
+/// How long one HTTP request may take before we give up on it.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// JSON-RPC error code the Stellar RPC uses for "invalid request",
 /// which includes "your ledger range is outside my history".
 const INVALID_REQUEST_CODE: i64 = -32600;
@@ -337,6 +340,93 @@ pub fn parse_response<T: DeserializeOwned>(body: &str) -> Result<T, RpcError> {
         .ok_or_else(|| RpcError::InvalidResponse("response has no result".to_string()))?;
     serde_json::from_value(result)
         .map_err(|e| RpcError::InvalidResponse(format!("result has an unexpected shape: {e}")))
+}
+
+/// A connection to one Soroban RPC server.
+#[derive(Debug, Clone)]
+pub struct RpcClient {
+    url: String,
+    http: reqwest::Client,
+    retry: RetryPolicy,
+}
+
+impl RpcClient {
+    /// Create a client for the RPC at `url` with default settings.
+    pub fn new(url: &str) -> Result<Self, RpcError> {
+        let http = reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .build()
+            .map_err(|e| RpcError::Network(e.to_string()))?;
+        Ok(RpcClient {
+            url: url.to_string(),
+            http,
+            retry: RetryPolicy::default(),
+        })
+    }
+
+    /// Use a different retry policy (tests use tiny delays).
+    pub fn with_retry_policy(mut self, retry: RetryPolicy) -> Self {
+        self.retry = retry;
+        self
+    }
+
+    /// Send one JSON-RPC request, once, and parse the answer.
+    async fn call_once<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Option<&Value>,
+    ) -> Result<T, RpcError> {
+        let mut body = json!({ "jsonrpc": "2.0", "id": 1, "method": method });
+        if let Some(params) = params {
+            body["params"] = params.clone();
+        }
+        let response = self
+            .http
+            .post(&self.url)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| RpcError::Network(e.to_string()))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(RpcError::HttpStatus(status.as_u16()));
+        }
+        let text = response
+            .text()
+            .await
+            .map_err(|e| RpcError::Network(e.to_string()))?;
+        parse_response(&text)
+    }
+
+    /// Send a JSON-RPC request, retrying temporary failures with backoff.
+    async fn call<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Option<&Value>,
+    ) -> Result<T, RpcError> {
+        let mut attempt = 1;
+        loop {
+            match self.call_once(method, params).await {
+                Ok(result) => return Ok(result),
+                Err(error) if error.is_retryable() && attempt < self.retry.max_attempts => {
+                    tokio::time::sleep(backoff_delay(&self.retry, attempt)).await;
+                    attempt += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// `getHealth`: which ledgers does the server currently keep?
+    pub async fn get_health(&self) -> Result<HealthInfo, RpcError> {
+        self.call("getHealth", None).await
+    }
+
+    /// Fetch the health info and check that `from..=to` can be served.
+    pub async fn ensure_range_available(&self, from: u32, to: u32) -> Result<(), RpcError> {
+        let health = self.get_health().await?;
+        check_range(from, to, &health)
+    }
 }
 
 #[cfg(test)]
