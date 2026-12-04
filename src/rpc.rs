@@ -225,6 +225,20 @@ pub fn cursor_ledger(cursor: &str) -> Result<u32, RpcError> {
         .map_err(|_| RpcError::InvalidResponse(format!("cursor '{cursor}' has no valid ledger")))
 }
 
+/// Does this cursor mean "scanned to the very end of its ledger"?
+///
+/// When a `getEvents` page is not full, the RPC returns a special cursor
+/// whose TOID has the largest possible transaction (20 bits) and operation
+/// (12 bits) parts, e.g. "0026088962795765759-4294967295". No real event has
+/// that position, so it can only mean the whole ledger was scanned.
+pub fn cursor_ends_ledger(cursor: &str) -> bool {
+    let toid_text = cursor.split('-').next().unwrap_or_default();
+    match toid_text.parse::<u64>() {
+        Ok(toid) => (toid >> 12) & 0xF_FFFF == 0xF_FFFF && toid & 0xFFF == 0xFFF,
+        Err(_) => false,
+    }
+}
+
 /// Decide whether a page was the last one we need.
 ///
 /// - `page_ledgers`: the ledger of every item on the page.
@@ -252,6 +266,10 @@ pub fn is_last_page(
     let scanned_up_to = cursor_ledger(cursor)?;
     // The server has scanned past our last ledger.
     if scanned_up_to > to {
+        return Ok(true);
+    }
+    // The scan reached the very end of our last ledger.
+    if scanned_up_to >= to && cursor_ends_ledger(cursor) {
         return Ok(true);
     }
     // Empty page and the scan reached our last ledger: nothing left in range.
@@ -643,6 +661,25 @@ mod tests {
         // The RPC scans a limited number of ledgers per request.
         let cursor = "0026088958500839424-0000000000"; // ledger 6074309
         assert!(!is_last_page(&[], cursor, None, 6084309).unwrap());
+    }
+
+    #[test]
+    fn end_of_ledger_cursor_is_recognised() {
+        // Real cursor returned with a non-full page for ledger 6074309.
+        assert!(cursor_ends_ledger("0026088962795765759-4294967295"));
+        // A real event id and a transactions cursor are not end markers.
+        assert!(!cursor_ends_ledger("0026088962795761664-0000000019"));
+        assert!(!cursor_ends_ledger("26088958500839425"));
+        assert!(!cursor_ends_ledger("garbage"));
+    }
+
+    #[test]
+    fn last_page_when_cursor_marks_end_of_last_ledger() {
+        // Non-empty, not-full page: the scan covered all of ledger 6074309.
+        let cursor = "0026088962795765759-4294967295";
+        assert!(is_last_page(&[6074309], cursor, None, 6074309).unwrap());
+        // ...but not if the range continues past that ledger.
+        assert!(!is_last_page(&[6074309], cursor, None, 6074310).unwrap());
     }
 
     #[test]
