@@ -106,6 +106,77 @@ impl Report {
     }
 }
 
+impl Report {
+    /// The whole report as pretty-printed JSON (the format the API returns).
+    pub fn to_json(&self) -> String {
+        // Serializing plain structs of strings and numbers cannot fail.
+        serde_json::to_string_pretty(self).expect("report is always valid JSON")
+    }
+
+    /// The whole report as Markdown, ready to paste into an issue or a doc.
+    pub fn to_markdown(&self) -> String {
+        let mut out = String::new();
+        out.push_str("# Event completeness report\n\n");
+        out.push_str("| | |\n|---|---|\n");
+        out.push_str(&format!("| Contract | `{}` |\n", self.contract_id));
+        out.push_str(&format!("| RPC | {} |\n", self.rpc_url));
+        out.push_str(&format!(
+            "| Ledgers | {} to {} |\n",
+            self.from_ledger, self.to_ledger
+        ));
+        out.push_str(&format!(
+            "| Transactions scanned | {} |\n",
+            self.transactions_scanned
+        ));
+        out.push_str(&format!(
+            "| Events from `getEvents` | {} |\n",
+            self.rpc_events
+        ));
+        out.push_str(&format!(
+            "| Events from metadata | {} |\n\n",
+            self.meta_events
+        ));
+
+        if self.is_clean() {
+            out.push_str("**Result: OK.** `getEvents` and transaction metadata agree.\n");
+            return out;
+        }
+        out.push_str(&format!(
+            "**Result: {} finding(s).**\n\n",
+            self.findings.len()
+        ));
+        out.push_str("| Kind | Count |\n|---|---|\n");
+        out.push_str(&format!(
+            "| MISSING_IN_RPC | {} |\n",
+            self.summary.missing_in_rpc
+        ));
+        out.push_str(&format!(
+            "| MISSING_IN_META | {} |\n",
+            self.summary.missing_in_meta
+        ));
+        out.push_str(&format!("| DUPLICATE | {} |\n", self.summary.duplicate));
+        out.push_str(&format!(
+            "| OUT_OF_ORDER | {} |\n\n",
+            self.summary.out_of_order
+        ));
+        out.push_str("## Findings\n\n");
+        out.push_str("| Kind | Ledger | Transaction | Event index | Event id | Detail |\n");
+        out.push_str("|---|---|---|---|---|---|\n");
+        for f in &self.findings {
+            out.push_str(&format!(
+                "| {} | {} | `{}` | {} | `{}` | {} |\n",
+                f.kind.as_str(),
+                f.ledger,
+                f.tx_hash,
+                f.event_index,
+                f.event_id,
+                f.detail
+            ));
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,5 +271,49 @@ mod tests {
         assert!(text.contains("MISSING_IN_RPC   ledger 100  tx aaaa"));
         assert!(text.contains("event index 2 (0000000429496770560-0000000002)"));
         assert!(text.contains("    test finding\n"));
+    }
+
+    #[test]
+    fn json_round_trips() {
+        let original = report(vec![finding(
+            FindingKind::Duplicate,
+            101,
+            "0000000433791737856-0000000000",
+        )]);
+        let json = original.to_json();
+        assert!(json.contains("\"kind\": \"DUPLICATE\""));
+        let parsed: Report = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, original);
+    }
+
+    #[test]
+    fn clean_markdown_says_ok() {
+        let md = report(vec![]).to_markdown();
+        assert!(md.starts_with("# Event completeness report\n"));
+        assert!(md.contains("| Ledgers | 100 to 101 |"));
+        assert!(md.contains("**Result: OK.**"));
+        assert!(!md.contains("## Findings"));
+    }
+
+    #[test]
+    fn markdown_has_a_row_per_finding() {
+        let md = report(vec![
+            finding(
+                FindingKind::MissingInMeta,
+                100,
+                "0000000429496770560-0000000001",
+            ),
+            finding(
+                FindingKind::OutOfOrder,
+                101,
+                "0000000433791737856-0000000000",
+            ),
+        ])
+        .to_markdown();
+        assert!(md.contains("**Result: 2 finding(s).**"));
+        assert!(md.contains("| MISSING_IN_META | 1 |"));
+        assert!(md.contains("| MISSING_IN_META | 100 | `aaaa"));
+        assert!(md.contains("| 1 | `0000000429496770560-0000000001` | test finding |"));
+        assert!(md.contains("| OUT_OF_ORDER | 101 |"));
     }
 }
